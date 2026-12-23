@@ -178,8 +178,8 @@ Both use `RotatingFileHandler` (1 MB cap, 3 backup files) — each tops out at ~
 | Package | Pinned | License | Purpose |
 |---------|--------|---------|---------|
 | [pystray](https://pypi.org/project/pystray/) | 0.19.5 | LGPL-3.0 | System tray icon and menu |
-| [Pillow](https://pypi.org/project/Pillow/) | 12.2.0 | MIT-CMU | Icon image handling |
-| [pynput](https://pypi.org/project/pynput/) | 1.8.1 | LGPL-3.0 | Recording a new hotkey in Settings |
+| [Pillow](https://pypi.org/project/Pillow/) | 13.0.0 | MIT-CMU | Icon image handling |
+| [pynput](https://pypi.org/project/pynput/) | 1.8.2 | LGPL-3.0 | Recording a new hotkey in Settings |
 
 ## License
 
