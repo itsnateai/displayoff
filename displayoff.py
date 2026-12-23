@@ -2187,16 +2187,89 @@ def _idle_seconds():
         return 0
 
 
+# ── Display on/off state ──────────────────────────────────────────────────
+# Last state Windows reported for this session's display. None = not reported
+# (non-Windows, registration failed), which callers must treat as "can't tell".
+_DISPLAY_OFF, _DISPLAY_ON, _DISPLAY_DIMMED = 0, 1, 2
+_display_state = None
+_display_state_registration = None  # keeps the ctypes callback alive
+
+
+class _GUID(ctypes.Structure):
+    _fields_ = [("Data1", ctypes.c_uint32), ("Data2", ctypes.c_uint16),
+                ("Data3", ctypes.c_uint16), ("Data4", ctypes.c_ubyte * 8)]
+
+
+class _POWERBROADCAST_SETTING(ctypes.Structure):
+    _fields_ = [("PowerSetting", _GUID), ("DataLength", ctypes.c_uint32),
+                ("Data", ctypes.c_uint32)]
+
+
+def _start_display_state_monitor():
+    """Track the real display state via PowerSettingRegisterNotification.
+
+    Windows calls back once with the current state on registration, then on
+    every change. Returns True if registered. Fails quiet: on any error
+    `_display_state` stays None and the idle watcher keeps its old behaviour.
+    """
+    global _display_state_registration
+    if sys.platform != "win32":
+        return False
+    if _display_state_registration is not None:
+        return True
+
+    PBT_POWERSETTINGCHANGE = 0x8013
+    DEVICE_NOTIFY_CALLBACK = 2
+    callback_type = ctypes.WINFUNCTYPE(
+        ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p)
+
+    class SubscribeParameters(ctypes.Structure):
+        _fields_ = [("Callback", callback_type), ("Context", ctypes.c_void_p)]
+
+    def _on_change(_context, event, setting):
+        global _display_state
+        try:
+            if event == PBT_POWERSETTINGCHANGE and setting:
+                state = _POWERBROADCAST_SETTING.from_address(setting).Data
+                if state != _display_state:
+                    _display_state = state
+                    log.info("Display state: %s",
+                             {0: "off", 1: "on", 2: "dimmed"}.get(state, state))
+        except Exception:
+            log.exception("display-state callback failed")
+        return 0
+
+    try:
+        # GUID_SESSION_DISPLAY_STATUS {2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5}
+        guid = _GUID(0x2B84C20E, 0xAD23, 0x4DDF, (ctypes.c_ubyte * 8)(
+            0x93, 0xDB, 0x05, 0xFF, 0xBD, 0x7E, 0xFC, 0xA5))
+        register = ctypes.WinDLL("powrprof").PowerSettingRegisterNotification
+        register.argtypes = [ctypes.POINTER(_GUID), ctypes.c_ulong,
+                             ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        register.restype = ctypes.c_ulong
+        params = SubscribeParameters(callback_type(_on_change), None)
+        handle = ctypes.c_void_p()
+        err = register(ctypes.byref(guid), DEVICE_NOTIFY_CALLBACK,
+                       ctypes.byref(params), ctypes.byref(handle))
+    except (OSError, AttributeError) as e:
+        log.warning("Display-state tracking unavailable: %s", e)
+        return False
+    if err:
+        log.warning("Display-state tracking unavailable (error %d).", err)
+        return False
+    _display_state_registration = (handle, params)
+    return True
+
+
 def _start_idle_watcher(cfg_provider, poll_secs=15):
     """Auto-blank the displays when the user has been idle ≥ idle_blank_minutes.
 
-    Re-fires every `_IDLE_REFIRE_COOLDOWN_SECS` while the user remains idle
-    past threshold — covers the silent-failure case where our blank attempt
-    runs but the kernel's idle counter is reset by another process during the
-    5s policy window (PowerToys Awake, presentation tools, certain peripheral
-    drivers — all reset GetLastInputInfo on a timer and would otherwise leave
-    the monitor lit forever). Threshold of 0 (the default) disables the
-    feature; the watcher still runs cheaply but skips firing.
+    If the display is still on (or comes back on) while the user remains idle,
+    retries every `_IDLE_REFIRE_COOLDOWN_SECS`: a stay-awake tool or a driver
+    event can defeat a blank. Never retries while Windows reports the display
+    off, since being idle is the expected state after a successful blank.
+    Threshold of 0 (the default) disables the feature; the watcher still runs
+    cheaply but skips firing.
     """
     def _watch():
         fired = False
@@ -2225,8 +2298,8 @@ def _start_idle_watcher(cfg_provider, poll_secs=15):
                 # come in. INFO level (not DEBUG) because pythonw.exe sessions
                 # may not ship a DEBUG-level handler.
                 if now - last_heartbeat >= heartbeat_secs:
-                    log.info("Idle watcher heartbeat: idle=%.0fs threshold=%ds fired=%s",
-                             idle, threshold, fired)
+                    log.info("Idle watcher heartbeat: idle=%.0fs threshold=%ds fired=%s display=%s",
+                             idle, threshold, fired, _display_state)
                     last_heartbeat = now
 
                 # Reset `fired` whenever the user is active. This MUST run
@@ -2242,14 +2315,16 @@ def _start_idle_watcher(cfg_provider, poll_secs=15):
                 # climbs back.
                 if fired and (now - last_fire) < _IDLE_REFIRE_COOLDOWN_SECS:
                     continue
-                # User is past threshold and either (a) we haven't fired yet
-                # this idle window, or (b) we did fire but cooldown expired
-                # AND user is STILL idle — meaning the previous blank
-                # evidently didn't take effect. Retry.
+                # Already blanked this idle window and the display is off:
+                # it worked, nothing to do until it comes back on. Only
+                # retries are skipped; the first fire still runs so
+                # lock_on_off locks even if Windows blanked first.
+                if fired and _display_state == _DISPLAY_OFF:
+                    continue
                 if fired:
-                    log.info("Idle %.0fs ≥ %ds threshold but previous blank didn't "
-                             "stick — retrying (kernel may have been overridden by a "
-                             "stay-awake tool or driver event).", idle, threshold)
+                    log.info("Idle %.0fs ≥ %ds threshold and the display is still "
+                             "on — retrying blank (display state=%s).",
+                             idle, threshold, _display_state)
                 fired = True
                 last_fire = now
                 log.info("Idle %.0fs ≥ %ds threshold — blanking displays.", idle, threshold)
@@ -5815,6 +5890,7 @@ def run_tray():
     start_hotkey_listener(cfg)
     _start_listener_watchdog()
     # Idle watcher always reads fresh config so toggling via Settings takes effect immediately.
+    _start_display_state_monitor()
     _start_idle_watcher(load_config)
 
     # Cross-instance quit signal — lets `--quit-other` from a second invocation stop us cleanly.
