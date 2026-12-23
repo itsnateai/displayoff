@@ -74,10 +74,12 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.sha }}
 
-      - name: Setup Python 3.14
+      - name: Setup Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405  # v6.2.0
         with:
-          python-version: "3.14"
+          # Exact patch on purpose: a floating "3.14" moved to 3.14.11, where
+          # Nuitka 4.1.1 fails with "Could not find Tcl". Bump with Nuitka.
+          python-version: "3.14.5"
 
       - name: Verify tag matches __version__ (drift guard)
         # build-release.sh derives the zip name from `__version__` in
