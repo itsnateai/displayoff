@@ -1,6 +1,6 @@
 # Changelog — Display Off
 
-## [1.7.31] — Unreleased
+## [1.7.31] — 2026-12-22
 
 ### Fixed
 
