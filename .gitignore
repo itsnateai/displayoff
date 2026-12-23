@@ -53,6 +53,7 @@ displayoff_config.json
 
 # Workspace-internal docs (LOCAL ONLY — never publish)
 CLAUDE.md
+docs/superpowers/
 
 # swarmaudit artifacts (audit cache, never publish)
 .swarmaudit/
