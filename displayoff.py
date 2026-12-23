@@ -5635,42 +5635,6 @@ def run_tray():
             else:
                 last_icon_click[0] = now
 
-    def _menu_header_text(item):
-        """Dynamic-text callable for the header menu item. Pystray evaluates
-        this every time the right-click menu is painted on Windows — which
-        gives us our only handle on "right-click happened" since pystray
-        doesn't expose a menu-open event. We piggyback the eval and clear
-        any half-finished double-click sequence (last_icon_click != 0).
-
-        Why this matters: a user who double-clicks (fires blank), then
-        immediately right-clicks to open the menu, then left-clicks twice
-        more inside the 500ms double-click window risks the second pair
-        being interpreted as a fresh double-click and firing a second blank
-        WHILE the context menu is on screen. Resetting the timestamp on
-        menu render means the user must start a brand-new click pair
-        post-menu before the next blank can fire.
-
-        Pystray left-clicks bypass the menu render path entirely (they go
-        straight to the `default=True` hidden item), so this callable does
-        NOT interfere with legitimate double-click detection.
-
-        Exception guard: pystray's Win32 backend catches exceptions raised
-        from dynamic-property callables and renders an empty label. If we
-        let an exception unwind here, the side-effect reset never fires and
-        the user sees a broken-looking menu. Wrap the whole body so a
-        worst-case bug still returns the header string."""
-        try:
-            with icon_click_lock:
-                if last_icon_click[0] != 0.0:
-                    log.info("menu render — resetting pending icon-click state "
-                             "(was %.3f, defeats double+right+double race)",
-                             last_icon_click[0])
-                    last_icon_click[0] = 0.0
-        except Exception:
-            log.exception("menu header callable raised — ignoring; "
-                          "last_icon_click may not have been reset")
-        return f"Display Off v{__version__}"
-
     def on_settings(icon, item):
         if not _claim_dialog():
             return
@@ -5784,11 +5748,10 @@ def run_tray():
     # menu item that silently fails, we replace it with a disabled label
     # documenting the two paths that work.
     menu = Menu(
-        # Dynamic text — see _menu_header_text. Side-effect: clears any
-        # half-finished icon-click pair on menu render (right-click only,
-        # since pystray bypasses the menu paint path for the default-action
-        # left-click handler).
-        MenuItem(_menu_header_text, None, enabled=False),
+        # Keep menu text callables free of side effects: pystray rebuilds the
+        # menu after every click (left-clicks included), not only when the
+        # right-click menu opens.
+        MenuItem(f"Display Off v{__version__}", None, enabled=False),
         Menu.SEPARATOR,
         MenuItem("Blank displays:", None, enabled=False),
         MenuItem("• Double-click icon", None, enabled=False),
