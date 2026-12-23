@@ -21,6 +21,7 @@ Usage:
     python displayoff.py --diagnose-paths # Print path-resolver candidates + winning strategy (v1.7.19+)
     pythonw displayoff.py             # Start in tray, no console window
 """
+import contextlib
 import ctypes
 import json
 import logging
@@ -36,7 +37,7 @@ try:
 except ImportError:
     winreg = None
 
-__version__ = "1.7.31"
+__version__ = "1.7.32"
 
 log = logging.getLogger("displayoff")
 
@@ -796,6 +797,15 @@ if sys.platform == "win32":
     PostThreadMessageW.argtypes = [ctypes.wintypes.DWORD, ctypes.wintypes.UINT,
                                    ctypes.wintypes.WPARAM, ctypes.wintypes.LPARAM]
     PostThreadMessageW.restype = ctypes.wintypes.BOOL
+    GetForegroundWindow = _user32.GetForegroundWindow
+    GetForegroundWindow.argtypes = []
+    GetForegroundWindow.restype = ctypes.wintypes.HWND
+    SetForegroundWindow = _user32.SetForegroundWindow
+    SetForegroundWindow.argtypes = [ctypes.wintypes.HWND]
+    SetForegroundWindow.restype = ctypes.wintypes.BOOL
+    GetShellWindow = _user32.GetShellWindow
+    GetShellWindow.argtypes = []
+    GetShellWindow.restype = ctypes.wintypes.HWND
     VkKeyScanW = _user32.VkKeyScanW
     VkKeyScanW.argtypes = [ctypes.wintypes.WCHAR]
     VkKeyScanW.restype = ctypes.c_short
@@ -1801,7 +1811,8 @@ class _HotkeyThread(threading.Thread):
                 if msg.message != _WM_HOTKEY or _dialog_active:
                     continue
                 log.info("blank-trigger: hotkey")
-                threading.Thread(target=turn_off_monitors, daemon=True).start()
+                threading.Thread(target=turn_off_monitors, daemon=True,
+                                 kwargs={"release_focus": True}).start()
         finally:
             UnregisterHotKey(None, 1)
 
@@ -1982,7 +1993,7 @@ def _check_display_blocked():
     return False, ""
 
 
-def turn_off_monitors(lock_first=None, force_path=None):
+def turn_off_monitors(lock_first=None, force_path=None, release_focus=False):
     """Blank all displays without putting the PC to sleep.
 
     Dispatches to one of two underlying mechanisms based on
@@ -2007,6 +2018,8 @@ def turn_off_monitors(lock_first=None, force_path=None):
     force_path: None (honor config), "native", or "legacy". Used by --native-off
                 and --legacy-off CLI flags to bypass config for explicit one-shot
                 invocations without mutating displayoff_config.json.
+    release_focus: move focus off the active window while blanking (native path
+                only). See _focus_released.
     """
     if sys.platform != "win32":
         log.warning("Not on Windows — monitor power control unavailable.")
@@ -2095,13 +2108,13 @@ def turn_off_monitors(lock_first=None, force_path=None):
                 time.sleep(_LOCK_SETTLE_SECS)
 
         if force_path == "native":
-            _fire_native_idle_blank()
+            _fire_native_idle_blank(release_focus)
         elif force_path == "legacy":
             _fire_sc_monitorpower()
         elif cfg.get("use_legacy_sc_monitorpower", False):
             _fire_sc_monitorpower()
         else:
-            _fire_native_idle_blank()
+            _fire_native_idle_blank(release_focus)
     finally:
         _turn_off_lock.release()
 
@@ -2125,7 +2138,34 @@ def _fire_sc_monitorpower():
     )
 
 
-def _fire_native_idle_blank():
+@contextlib.contextmanager
+def _focus_released():
+    """Focus the desktop for the duration of the block, then give focus back.
+
+    Some games (seen with EverQuest) stop Windows' idle display-off while they
+    are the active window, without reporting a wake-lock, so a hotkey pressed
+    in-game did nothing. Handing focus back doesn't wake the display. Focus
+    isn't handed back if the user has moved to another window.
+    """
+    previous = shell = None
+    try:
+        previous, shell = GetForegroundWindow(), GetShellWindow()
+        if not previous or not shell or previous == shell:
+            previous = None
+        elif not SetForegroundWindow(shell):
+            log.info("Could not move focus to the desktop; blanking anyway.")
+            previous = None
+    except OSError as e:
+        log.warning("Could not move focus to the desktop: %s", e)
+        previous = None
+    try:
+        yield
+    finally:
+        if previous and GetForegroundWindow() in (shell, None):
+            SetForegroundWindow(previous)
+
+
+def _fire_native_idle_blank(release_focus=False):
     """Default v1.6.0+ mechanism: hook into Windows' native idle-display-off
     path by temporarily writing a 1-second display-off timeout. The mechanism
     + sentinel-based crash safety live in `native_blank.py`.
@@ -2152,7 +2192,9 @@ def _fire_native_idle_blank():
     if _NATIVE_PROD_SETTLE_SECS > 0:
         time.sleep(_NATIVE_PROD_SETTLE_SECS)
     try:
-        ok = blank_via_idle_path(sleep_seconds=_NATIVE_PROD_SLEEP_SECS)
+        # After the settle pause, so the active app still sees the hotkey released.
+        with _focus_released() if release_focus else contextlib.nullcontext():
+            ok = blank_via_idle_path(sleep_seconds=_NATIVE_PROD_SLEEP_SECS)
     except Exception as e:
         log.exception("native idle-blank raised — no blank fired: %s", e)
         return

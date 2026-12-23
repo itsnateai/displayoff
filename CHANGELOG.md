@@ -1,5 +1,11 @@
 # Changelog — Display Off
 
+## [1.7.32] — Unreleased
+
+### Fixed
+
+- **The hotkey works while a game is the active window.** Some games stop Windows from turning the display off while they have focus. The hotkey now moves focus to the desktop while blanking, then gives it back.
+
 ## [1.7.31] — 2026-12-22
 
 ### Fixed
