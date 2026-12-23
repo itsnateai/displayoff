@@ -60,8 +60,8 @@ if "%VERSION%"=="" (
 set VERSION_FOUR=%VERSION%.0
 echo Building v%VERSION% (scraped from displayoff.py)...
 
-REM v1.7.20: Nuitka 4.1.1 preflight. CI is pinned via
-REM `pip install nuitka==4.1.1` inside release.yml, but local builds rely
+REM v1.7.20: Nuitka 4.4.4 preflight. CI is pinned via
+REM `pip install nuitka==4.4.4` inside release.yml, but local builds rely
 REM on whatever Nuitka happens to be installed in the active venv. A
 REM mismatch silently introduces behavior drift. Failing fast here forces
 REM the human to make the bump call explicitly. If you intentionally want
@@ -72,13 +72,13 @@ REM   - re-verify the comment timeline in this file
 REM v1.7.22 note: the py3.14 zstd packing bug only affected --onefile pack
 REM (compression.zstd.ZstdError during the onefile-bootstrap zstd step).
 REM Under --standalone there is no zstd packing step, so the workaround
-REM (--onefile-no-compression) is no longer relevant. The 4.1.1 pin stays
+REM (--onefile-no-compression) is no longer relevant. The 4.4.4 pin stays
 REM until we've smoke-tested a newer Nuitka under standalone mode on Win11.
-python -m nuitka --version | findstr /B "4.1.1" >nul
+python -m nuitka --version | findstr /B "4.4.4" >nul
 if errorlevel 1 (
     echo === BUILD FAILED ===
-    echo Expected Nuitka 4.1.1 (workspace pin); got something else.
-    echo Run: pip install nuitka==4.1.1
+    echo Expected Nuitka 4.4.4 (workspace pin); got something else.
+    echo Run: pip install nuitka==4.4.4
     echo If you intentionally upgraded Nuitka, update this guard.
     exit /b 1
 )

@@ -77,9 +77,9 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405  # v6.2.0
         with:
-          # Exact patch on purpose: a floating "3.14" moved to 3.14.11, where
-          # Nuitka 4.1.1 fails with "Could not find Tcl". Bump with Nuitka.
-          python-version: "3.14.5"
+          # Exact patch on purpose: Python and Nuitka must be bumped together.
+          # A floating "3.14" once moved to a patch Nuitka could not package.
+          python-version: "3.14.11"
 
       - name: Verify tag matches __version__ (drift guard)
         # build-release.sh derives the zip name from `__version__` in
@@ -133,7 +133,7 @@ jobs:
           # Nuitka is a build-only dep; pinning to match what build-release.sh
           # was validated against. Bump in lockstep with the .bat / .sh
           # comments referencing the Nuitka + py3.14 zstd workaround.
-          python -m pip install nuitka==4.1.1
+          python -m pip install nuitka==4.4.4
 
       - name: Build displayoff zip + SHA256SUMS.txt
         shell: bash
