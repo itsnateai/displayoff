@@ -150,7 +150,7 @@ If the native blank path is killed mid-write (hard reboot, process kill, Task Ma
 
 ### Listener watchdog
 
-30-second-poll auto-restart of the global hotkey listener if its thread dies (e.g. after a session lock, RDP transition, or fast-user-switch).
+Every 30 seconds the app checks that its global hotkey is still registered and retries if not (e.g. another app was holding the combination at startup).
 
 ### Update check (cached)
 
@@ -179,7 +179,7 @@ Both use `RotatingFileHandler` (1 MB cap, 3 backup files) — each tops out at ~
 |---------|--------|---------|---------|
 | [pystray](https://pypi.org/project/pystray/) | 0.19.5 | LGPL-3.0 | System tray icon and menu |
 | [Pillow](https://pypi.org/project/Pillow/) | 12.2.0 | MIT-CMU | Icon image handling |
-| [pynput](https://pypi.org/project/pynput/) | 1.8.1 | LGPL-3.0 | Global hotkey listener |
+| [pynput](https://pypi.org/project/pynput/) | 1.8.1 | LGPL-3.0 | Recording a new hotkey in Settings |
 
 ## License
 

@@ -736,7 +736,6 @@ _ES_CONTINUOUS = 0x80000000
 _TRIGGER_SETTLE_SECS = 0.5      # Delay before powering off so the trigger keypress doesn't immediately wake.
 _LOCK_SETTLE_SECS = 0.3         # Delay between LockWorkStation and the blank.
 _SEND_TIMEOUT_MS = 5000         # SendMessageTimeoutW abort-if-hung timeout.
-_KEY_TRACKER_OVERFLOW_CAP = 20  # Cap on tracked simultaneously-pressed keys (defense vs missed releases).
 _DOUBLE_CLICK_WINDOW_SECS = 0.5 # Treat two icon clicks within this window as a double-click.
                                 # Matches Windows' default GetDoubleClickTime() of ~500ms. The hidden
                                 # default-action menu item is fired by pystray on every left-click on
@@ -776,6 +775,30 @@ if sys.platform == "win32":
     # `ctypes.get_last_error()` at the call site. Applied uniformly so any
     # future call site can rely on get_last_error regardless of which DLL.
     _user32 = ctypes.WinDLL("user32", use_last_error=True)
+
+    # Global hotkey (message-loop thread in _HotkeyThread).
+    RegisterHotKey = _user32.RegisterHotKey
+    RegisterHotKey.argtypes = [ctypes.wintypes.HWND, ctypes.c_int,
+                               ctypes.wintypes.UINT, ctypes.wintypes.UINT]
+    RegisterHotKey.restype = ctypes.wintypes.BOOL
+    UnregisterHotKey = _user32.UnregisterHotKey
+    UnregisterHotKey.argtypes = [ctypes.wintypes.HWND, ctypes.c_int]
+    UnregisterHotKey.restype = ctypes.wintypes.BOOL
+    GetMessageW = _user32.GetMessageW
+    GetMessageW.argtypes = [ctypes.POINTER(ctypes.wintypes.MSG), ctypes.wintypes.HWND,
+                            ctypes.wintypes.UINT, ctypes.wintypes.UINT]
+    GetMessageW.restype = ctypes.c_int   # BOOL, but -1 means error
+    PeekMessageW = _user32.PeekMessageW
+    PeekMessageW.argtypes = [ctypes.POINTER(ctypes.wintypes.MSG), ctypes.wintypes.HWND,
+                             ctypes.wintypes.UINT, ctypes.wintypes.UINT, ctypes.wintypes.UINT]
+    PeekMessageW.restype = ctypes.wintypes.BOOL
+    PostThreadMessageW = _user32.PostThreadMessageW
+    PostThreadMessageW.argtypes = [ctypes.wintypes.DWORD, ctypes.wintypes.UINT,
+                                   ctypes.wintypes.WPARAM, ctypes.wintypes.LPARAM]
+    PostThreadMessageW.restype = ctypes.wintypes.BOOL
+    VkKeyScanW = _user32.VkKeyScanW
+    VkKeyScanW.argtypes = [ctypes.wintypes.WCHAR]
+    VkKeyScanW.restype = ctypes.c_short
     _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     _shell32 = ctypes.WinDLL("shell32", use_last_error=True)
 
@@ -1011,8 +1034,17 @@ if sys.platform == "win32":
             ctypes.wintypes.ULONG,           # OutputBufferLength
         ]
         CallNtPowerInformation.restype = ctypes.c_long   # NTSTATUS
+        PowerSettingRegisterNotification = _powrprof.PowerSettingRegisterNotification
+        PowerSettingRegisterNotification.argtypes = [
+            ctypes.c_void_p,                 # SettingGuid
+            ctypes.wintypes.DWORD,           # Flags
+            ctypes.c_void_p,                 # Recipient
+            ctypes.POINTER(ctypes.c_void_p),  # RegistrationHandle
+        ]
+        PowerSettingRegisterNotification.restype = ctypes.wintypes.DWORD
     except (OSError, AttributeError):
         CallNtPowerInformation = None
+        PowerSettingRegisterNotification = None
 else:
     SendMessageTimeoutW = None
     GetForegroundWindow = None
@@ -1034,6 +1066,8 @@ else:
     OpenProcessToken = None
     GetTokenInformation = None
     CallNtPowerInformation = None
+    PowerSettingRegisterNotification = None
+    RegisterHotKey = None
     _uxtheme = None
     _SetProcessDpiAwarenessContext = None
     _SetProcessDpiAwareness = None
@@ -1239,6 +1273,8 @@ def load_config():
         return dict(_DEFAULT_CONFIG)
     for k, v in _DEFAULT_CONFIG.items():
         cfg.setdefault(k, v)
+    if isinstance(hk["key"], str):
+        hk["key"] = _clean_key_name(hk["key"])
     return cfg
 
 
@@ -1734,27 +1770,6 @@ def set_autostart(enabled):
 
 _active_listener = None
 _listener_lock = threading.Lock()
-_MODIFIER_MAP = None  # Lazy-loaded when pynput is available
-_MODIFIER_MAP_LOCK = threading.Lock()  # Guards the lazy init under nogil/free-threaded Python.
-
-
-def _get_modifier_map():
-    """Lazily build the pynput modifier-name lookup. Uses double-checked locking so
-    the first concurrent caller wins under any threading model (GIL or nogil)."""
-    global _MODIFIER_MAP
-    if _MODIFIER_MAP is not None:
-        return _MODIFIER_MAP
-    with _MODIFIER_MAP_LOCK:
-        if _MODIFIER_MAP is not None:
-            return _MODIFIER_MAP
-        from pynput import keyboard
-        _MODIFIER_MAP = {
-            "ctrl": {keyboard.Key.ctrl_l, keyboard.Key.ctrl_r},
-            "alt": {keyboard.Key.alt_l, keyboard.Key.alt_r},
-            "shift": {keyboard.Key.shift_l, keyboard.Key.shift_r},
-        }
-    return _MODIFIER_MAP
-
 
 def _resolve_key(key_name):
     """Convert a config key name like 'f12', 'a', or 'vk183' to a pynput Key/KeyCode."""
@@ -1776,79 +1791,134 @@ def _resolve_key(key_name):
     return None
 
 
-def start_hotkey_listener(cfg=None, force=True):
-    """Start (or restart) the global hotkey listener based on current config.
+def _clean_key_name(name):
+    """Readable name for keys older versions saved raw: Ctrl+B was stored as
+    the control character '\\x02' and Ctrl+Alt+B as 'vk66'; both mean 'b'."""
+    if len(name) == 1 and 1 <= ord(name) <= 26:
+        return chr(ord(name) + 96)
+    if name.lower().startswith("vk") and name[2:].isdigit():
+        vk = int(name[2:])
+        if 0x30 <= vk <= 0x39 or 0x41 <= vk <= 0x5A:
+            return chr(vk).lower()
+    return name
 
-    If force=False, skip the restart when an existing listener is already
-    healthy — used by the watchdog so it doesn't churn a working listener.
+
+def _hotkey_vk(key_name):
+    """Virtual-key code for a config key name, or None if unknown."""
+    key_name = _clean_key_name(key_name)
+    if len(key_name) == 1:
+        scan = VkKeyScanW(key_name)
+        return None if scan == -1 else scan & 0xFF
+    key = _resolve_key(key_name)
+    return getattr(getattr(key, "value", key), "vk", None)
+
+
+_HOTKEY_MODIFIERS = {"alt": 0x1, "ctrl": 0x2, "shift": 0x4}
+_MOD_NOREPEAT = 0x4000
+_WM_HOTKEY = 0x0312
+_WM_QUIT = 0x0012
+_ERROR_HOTKEY_ALREADY_REGISTERED = 1409
+_last_hotkey_error = None  # last failure logged; stops watchdog retries repeating it
+
+
+class _HotkeyThread(threading.Thread):
+    """Owns one RegisterHotKey registration and its message loop.
+
+    Windows does the matching and only tells us when the exact combo is
+    pressed, so we never see other keystrokes and have no key state to go stale.
     """
+
+    def __init__(self, modifiers, vk):
+        super().__init__(daemon=True, name="displayoff-hotkey")
+        self._modifiers, self._vk = modifiers, vk
+        self._ready = threading.Event()
+        self.error = None  # Win32 error if registration failed
+
+    def run(self):
+        msg = ctypes.wintypes.MSG()
+        # Creates this thread's message queue so stop() can always post to it.
+        PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
+        if not RegisterHotKey(None, 1, self._modifiers | _MOD_NOREPEAT, self._vk):
+            self.error = ctypes.get_last_error()
+            self._ready.set()
+            return
+        self._ready.set()
+        try:
+            while GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message != _WM_HOTKEY or _dialog_active:
+                    continue
+                log.info("blank-trigger: hotkey")
+                threading.Thread(target=turn_off_monitors, daemon=True).start()
+        finally:
+            UnregisterHotKey(None, 1)
+
+    def register(self):
+        """Start and wait for the result. True if the hotkey is now ours."""
+        self.start()
+        return self._ready.wait(5) and self.error is None
+
+    def stop(self):
+        if self.is_alive():
+            PostThreadMessageW(self.native_id, _WM_QUIT, 0, 0)
+            self.join(timeout=2)
+
+
+def _stop_hotkey_listener():
     global _active_listener
-
     with _listener_lock:
-        # Idempotent path: bail if listener is alive and caller didn't force.
-        if not force and _active_listener is not None:
-            try:
-                if _active_listener.is_alive():
-                    return
-            except Exception:
-                pass
-
-        # Stop existing listener and wait for its thread to die so events
-        # from the old hook can't double-fire alongside the new one.
         if _active_listener is not None:
             _active_listener.stop()
-            try:
-                _active_listener.join(timeout=0.2)
-            except Exception:
-                pass
             _active_listener = None
 
-        try:
-            from pynput import keyboard
-        except ImportError:
-            log.warning("pynput not installed — hotkey disabled.")
-            return
+
+def start_hotkey_listener(cfg=None, force=True):
+    """Register (or re-register) the global hotkey. Returns True if it's active.
+
+    force=False (the watchdog) leaves a working registration alone and
+    otherwise retries, so a combo another app was holding is picked up once
+    that app lets go of it.
+    """
+    global _active_listener, _last_hotkey_error
+
+    if RegisterHotKey is None:
+        return False
+    with _listener_lock:
+        if _active_listener is not None:
+            if not force and _active_listener.is_alive():
+                return True
+            _active_listener.stop()
+            _active_listener = None
 
         if cfg is None:
             cfg = load_config()
-
         hk = cfg["hotkey"]
-        mod_map = _get_modifier_map()
-
-        required_modifiers = []
+        name = hotkey_display_name(cfg)
+        modifiers = 0
         for m in hk["modifiers"]:
-            if m in mod_map:
-                required_modifiers.append(mod_map[m])
+            modifiers |= _HOTKEY_MODIFIERS.get(m, 0)
+        try:
+            vk = _hotkey_vk(hk["key"])
+        except ImportError as e:
+            log.warning("pynput not available (%s) — cannot look up hotkey.", e)
+            return False
 
-        trigger_key = _resolve_key(hk["key"])
-        if trigger_key is None:
-            log.error("Unknown hotkey: %s", hk["key"])
-            return
-
-        current_keys = set()
-
-        def _hotkey_active():
-            if trigger_key not in current_keys:
-                return False
-            return all(bool(mod_set & current_keys) for mod_set in required_modifiers)
-
-        def on_press(key):
-            current_keys.add(key)
-            # Defense vs missed-release events: cap fires on the path that grows the set.
-            if len(current_keys) > _KEY_TRACKER_OVERFLOW_CAP:
-                current_keys.clear()
-                return
-            if _hotkey_active() and not _turn_off_lock.locked() and not _dialog_active:
-                threading.Thread(target=turn_off_monitors, daemon=True).start()
-
-        def on_release(key):
-            current_keys.discard(key)
-
-        listener = keyboard.Listener(on_press=on_press, on_release=on_release)
-        listener.daemon = True
-        listener.start()
-        _active_listener = listener
-        log.info("Global hotkey registered: %s", hotkey_display_name(cfg))
+        if vk is None:
+            error = "unknown key"
+        else:
+            listener = _HotkeyThread(modifiers, vk)
+            if listener.register():
+                _active_listener = listener
+                _last_hotkey_error = None
+                log.info("Global hotkey registered: %s", name)
+                return True
+            listener.stop()
+            error = ("already used by another app"
+                     if listener.error == _ERROR_HOTKEY_ALREADY_REGISTERED
+                     else f"Windows error {listener.error}")
+        if _last_hotkey_error != (name, error):
+            _last_hotkey_error = (name, error)
+            log.warning("Could not register hotkey %s: %s", name, error)
+        return False
 
 
 # ── Core actions ───────────────────────────────────────────────────────────
@@ -2142,11 +2212,9 @@ def _fire_native_idle_blank():
 def _start_listener_watchdog(interval_secs=30):
     """Periodically nudge the hotkey listener; restart only if dead.
 
-    pynput's low-level Win32 hook can be silently detached after Win+L /
-    fast-user-switch / RDP connect. Polling is the cheapest defense — no
-    Win32 message pump required. The actual liveness check + conditional
-    restart happens atomically inside start_hotkey_listener(force=False)
-    under _listener_lock, so there's no stale-snapshot race window.
+    Covers a hotkey another app was holding at startup, and a dead thread.
+    start_hotkey_listener(force=False) does the check and restart atomically
+    under _listener_lock.
     """
     def _watch():
         while True:
@@ -2213,7 +2281,7 @@ def _start_display_state_monitor():
     `_display_state` stays None and the idle watcher keeps its old behaviour.
     """
     global _display_state_registration
-    if sys.platform != "win32":
+    if PowerSettingRegisterNotification is None:
         return False
     if _display_state_registration is not None:
         return True
@@ -2243,15 +2311,12 @@ def _start_display_state_monitor():
         # GUID_SESSION_DISPLAY_STATUS {2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5}
         guid = _GUID(0x2B84C20E, 0xAD23, 0x4DDF, (ctypes.c_ubyte * 8)(
             0x93, 0xDB, 0x05, 0xFF, 0xBD, 0x7E, 0xFC, 0xA5))
-        register = ctypes.WinDLL("powrprof").PowerSettingRegisterNotification
-        register.argtypes = [ctypes.POINTER(_GUID), ctypes.c_ulong,
-                             ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
-        register.restype = ctypes.c_ulong
         params = SubscribeParameters(callback_type(_on_change), None)
         handle = ctypes.c_void_p()
-        err = register(ctypes.byref(guid), DEVICE_NOTIFY_CALLBACK,
-                       ctypes.byref(params), ctypes.byref(handle))
-    except (OSError, AttributeError) as e:
+        err = PowerSettingRegisterNotification(
+            ctypes.byref(guid), DEVICE_NOTIFY_CALLBACK,
+            ctypes.byref(params), ctypes.byref(handle))
+    except OSError as e:
         log.warning("Display-state tracking unavailable: %s", e)
         return False
     if err:
@@ -4374,8 +4439,16 @@ def _pynput_key_to_name(key):
     from pynput import keyboard
     if isinstance(key, keyboard.Key):
         return key.name  # e.g. "f12", "space", "tab"
+    # Prefer the key code: with Ctrl held, `char` is a control character (or
+    # missing), and numpad digits carry the same `char` as the top row.
+    if isinstance(key, keyboard.KeyCode) and key.vk:
+        if 0x60 <= key.vk <= 0x6F:
+            return f"vk{key.vk}"
+        cleaned = _clean_key_name(f"vk{key.vk}")
+        if len(cleaned) == 1:
+            return cleaned
     if isinstance(key, keyboard.KeyCode) and key.char:
-        return key.char.lower()
+        return _clean_key_name(key.char.lower())
     if isinstance(key, keyboard.KeyCode) and key.vk:
         return f"vk{key.vk}"
     return None
@@ -4879,6 +4952,17 @@ def _open_settings_impl(tray_icon, on_saved):
                            "Idle-blank minutes must be a non-negative number.",
                            kind="warning")
             return False
+        # Claim the hotkey before saving, so a combo another app owns is
+        # reported here instead of silently not working.
+        if not start_hotkey_listener({"hotkey": dict(captured)}):
+            start_hotkey_listener(cfg)  # put the previous one back
+            if captured != cfg["hotkey"]:
+                pretty = hotkey_display_name({"hotkey": captured})
+                _themed_dialog(root, "Display Off",
+                               f"{pretty} can't be used — another app may already "
+                               f"have it.\n\nPick a different combo.",
+                               kind="error")
+                return False
         cfg["hotkey"] = dict(captured)
         cfg["lock_on_off"] = bool(lock_var.get())
         cfg["idle_blank_minutes"] = idle_minutes
@@ -4926,7 +5010,6 @@ def _open_settings_impl(tray_icon, on_saved):
             except Exception:
                 pass
             autostart_ok = False
-        start_hotkey_listener(cfg)
         if on_saved:
             on_saved(cfg)
         # Keep dialog open on autostart failure so the user has a chance to
@@ -5887,7 +5970,16 @@ def run_tray():
         threading.Thread(target=_updated_toast, daemon=True,
                          name="displayoff-updated-toast").start()
 
-    start_hotkey_listener(cfg)
+    if start_hotkey_listener(cfg) is False:
+        def _hotkey_failed_toast():
+            time.sleep(_TRAY_SETTLE_SECS)
+            try:
+                icon.notify(f"{hotkey_name[0]} isn't available — another app may be "
+                            "using it. Change it in Settings, or double-click the icon.",
+                            "Display Off")
+            except Exception as e:  # noqa: BLE001 — advisory only
+                log.warning("Could not show hotkey warning: %s", e)
+        threading.Thread(target=_hotkey_failed_toast, daemon=True).start()
     _start_listener_watchdog()
     # Idle watcher always reads fresh config so toggling via Settings takes effect immediately.
     _start_display_state_monitor()
