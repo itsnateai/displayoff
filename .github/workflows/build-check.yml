@@ -37,6 +37,8 @@ jobs:
       - run: python -X utf8 tests/test_idle_refire.py
       - run: python -X utf8 tests/test_tray_double_click.py
       - run: python -X utf8 tests/test_power_read_locale.py
+      - run: python -X utf8 tests/test_focus_release.py
+      - run: python -X utf8 tests/test_powershell_escape.py
 
   build:
     runs-on: windows-latest
