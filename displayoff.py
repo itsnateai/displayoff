@@ -5734,7 +5734,7 @@ def run_tray():
     if os.path.isfile(_ICON_PATH):
         from PIL import Image
         try:
-            with Image.open(_ICON_PATH) as _im:
+            with Image.open(_ICON_PATH, formats=("ICO",)) as _im:
                 icon_image = _im.copy()
         except Exception as e:
             # Truncated / 0-byte / corrupt .ico (Syncthing partial, OneDrive
