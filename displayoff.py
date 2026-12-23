@@ -810,6 +810,9 @@ if sys.platform == "win32":
     VkKeyScanW.argtypes = [ctypes.wintypes.WCHAR]
     VkKeyScanW.restype = ctypes.c_short
     _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    GetSystemDirectoryW = _kernel32.GetSystemDirectoryW
+    GetSystemDirectoryW.argtypes = [ctypes.wintypes.LPWSTR, ctypes.wintypes.UINT]
+    GetSystemDirectoryW.restype = ctypes.wintypes.UINT
 
     # ── user32 ──
     SendMessageTimeoutW = _user32.SendMessageTimeoutW
@@ -1411,14 +1414,15 @@ def _ps_run(ps_script, *, timeout=_PS_AUTOSTART_TIMEOUT_SECS):
     si.wShowWindow = 0  # SW_HIDE
     try:
         return subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+            [os.path.join(_system_dir(), "WindowsPowerShell", "v1.0", "powershell.exe"),
+             "-NoProfile", "-NonInteractive", "-Command", ps_script],
             capture_output=True, text=True, timeout=timeout,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
             startupinfo=si,
         )
     except FileNotFoundError as e:
         raise OSError(
-            "powershell.exe not found on PATH — required for Startup-folder "
+            "powershell.exe not found — required for Startup-folder "
             "shortcut management. Ensure Windows PowerShell 5.1 is installed "
             f"(default on Win10/11). Underlying error: {e}"
         ) from e
@@ -3241,15 +3245,25 @@ def _re_resolve_exe_path_post_swap():
     _INSTALL_DIR = os.path.dirname(new_path)
 
 
-def _leave_install_dir(install_dir):
-    """Move this process's working directory to the parent of `install_dir`.
+def _system_dir():
+    """Path of System32, from Windows itself rather than the environment."""
+    buf = ctypes.create_unicode_buffer(260)
+    if not GetSystemDirectoryW(buf, len(buf)):
+        raise OSError(ctypes.get_last_error(), "GetSystemDirectoryW failed")
+    return buf.value
+
+
+def _leave_install_dir():
+    """Move this process's working directory out of the install folder.
 
     Windows refuses to rename a folder that is any process's working directory
     (WinError 32), and the updater starts us with ours inside `.new`. Done here
     rather than only at the spawn, because the spawn runs in the OLD version.
+    System32, not the install folder's parent: Windows searches the working
+    directory for programs, and the parent may be somewhere like Downloads.
     """
     try:
-        os.chdir(os.path.dirname(install_dir))
+        os.chdir(_system_dir())
     except OSError as e:
         log.warning("Folder-swap: could not leave the install folder: %s", e)
 
@@ -6414,7 +6428,7 @@ def main():
         if do_swap:
             import shutil
             old_backup = old_install_dir + _UPDATE_OLD_DIR_SUFFIX
-            _leave_install_dir(new_install_dir)
+            _leave_install_dir()
             log.info("Folder-swap: renaming %s -> %s",
                      old_install_dir, old_backup)
             # If a stale .old/ from a prior crashed dance exists, clean it

@@ -99,7 +99,7 @@ def test_install_dir_can_be_renamed_after_leaving_it():
                 raise AssertionError("expected Windows to refuse the rename")
             except PermissionError as e:
                 assert e.winerror == 32, e
-            do._leave_install_dir(new_dir)
+            do._leave_install_dir()
             os.rename(new_dir, os.path.join(root, "displayoff"))
         finally:
             os.chdir(before)

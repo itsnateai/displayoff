@@ -71,6 +71,9 @@ if sys.platform == "win32":
     # cycle between CreateMutexW(...) and a separate GetLastError() binding
     # could clobber the value with an unrelated syscall.
     _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _GetSystemDirectoryW = _kernel32.GetSystemDirectoryW
+    _GetSystemDirectoryW.argtypes = [wintypes.LPWSTR, wintypes.UINT]
+    _GetSystemDirectoryW.restype = wintypes.UINT
     _GetLastInputInfo = _user32.GetLastInputInfo
     _GetLastInputInfo.argtypes = [ctypes.POINTER(_LASTINPUTINFO)]
     _GetLastInputInfo.restype = wintypes.BOOL
@@ -451,10 +454,15 @@ def _ensure_module_logger_has_filehandler():
 def _run_powercfg(args, *, check=True):
     """Run powercfg.exe with the given args. Returns (returncode, stdout, stderr).
 
-    powercfg lives in System32 and is on PATH for every Windows install — we
-    don't hardcode the path so the script also works under unusual PATH setups.
+    Started by full path: Windows would otherwise look in the working directory
+    before System32.
     """
-    cmd = ["powercfg.exe"] + list(args)
+    if sys.platform != "win32":
+        raise RuntimeError("powercfg.exe requires Windows")
+    buf = ctypes.create_unicode_buffer(260)
+    if not _GetSystemDirectoryW(buf, len(buf)):
+        raise RuntimeError(f"GetSystemDirectoryW failed (error {ctypes.get_last_error()})")
+    cmd = [os.path.join(buf.value, "powercfg.exe")] + list(args)
     log.debug("→ %s", " ".join(cmd))
     try:
         proc = subprocess.run(

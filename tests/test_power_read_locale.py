@@ -46,6 +46,15 @@ def test_undecodable_powercfg_output_does_not_raise():
     assert out and out.endswith("ok"), repr(out)
 
 
+def test_powercfg_is_started_by_full_path():
+    """A powercfg.exe in the working directory must never be picked up."""
+    with mock.patch.object(nb.subprocess, "run") as run:
+        run.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+        nb._run_powercfg(["/setactive", "SCHEME_CURRENT"])
+    exe = run.call_args[0][0][0]
+    assert os.path.isabs(exe) and os.path.isfile(exe), exe
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):
