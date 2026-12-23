@@ -36,7 +36,7 @@ try:
 except ImportError:
     winreg = None
 
-__version__ = "1.7.29"
+__version__ = "1.7.30"
 
 log = logging.getLogger("displayoff")
 
@@ -800,7 +800,6 @@ if sys.platform == "win32":
     VkKeyScanW.argtypes = [ctypes.wintypes.WCHAR]
     VkKeyScanW.restype = ctypes.c_short
     _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    _shell32 = ctypes.WinDLL("shell32", use_last_error=True)
 
     # ── user32 ──
     SendMessageTimeoutW = _user32.SendMessageTimeoutW
@@ -815,9 +814,6 @@ if sys.platform == "win32":
     ]
     SendMessageTimeoutW.restype = ctypes.wintypes.LPARAM
 
-    GetForegroundWindow = _user32.GetForegroundWindow
-    GetForegroundWindow.argtypes = []
-    GetForegroundWindow.restype = ctypes.wintypes.HWND
 
     GetDesktopWindow = _user32.GetDesktopWindow
     GetDesktopWindow.argtypes = []
@@ -881,11 +877,6 @@ if sys.platform == "win32":
     GetTickCount.argtypes = []
     GetTickCount.restype = ctypes.wintypes.DWORD
 
-    # ── shell32 ──
-    IsUserAnAdmin = _shell32.IsUserAnAdmin
-    IsUserAnAdmin.argtypes = []
-    IsUserAnAdmin.restype = ctypes.wintypes.BOOL
-
     # ── dwmapi (immersive dark titlebar) ──
     # v1.7.20: hoisted from inside `_apply_dark_titlebar()` so the WinDLL
     # load + argtypes/restype mutation happens ONCE at module load instead
@@ -911,16 +902,6 @@ if sys.platform == "win32":
             DwmSetWindowAttribute = None
     else:
         DwmSetWindowAttribute = None
-
-    # ── Foreground-window elevation probing (UIPI miss-detection) ──
-    # Used by the foreground-elevation watcher (v1.7.8+) to log when an
-    # elevated window has focus and our global hotkey is being silently
-    # suppressed by UIPI. All four entry-points are lazy — bound here but
-    # only invoked from the watcher.
-    GetWindowThreadProcessId = _user32.GetWindowThreadProcessId
-    GetWindowThreadProcessId.argtypes = [ctypes.wintypes.HWND,
-                                          ctypes.POINTER(ctypes.wintypes.DWORD)]
-    GetWindowThreadProcessId.restype = ctypes.wintypes.DWORD
 
     OpenProcess = _kernel32.OpenProcess
     OpenProcess.argtypes = [ctypes.wintypes.DWORD, ctypes.wintypes.BOOL,
@@ -988,20 +969,6 @@ if sys.platform == "win32":
     except AttributeError:
         _GetDpiForSystem = None
 
-    _advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
-    OpenProcessToken = _advapi32.OpenProcessToken
-    OpenProcessToken.argtypes = [ctypes.wintypes.HANDLE, ctypes.wintypes.DWORD,
-                                  ctypes.POINTER(ctypes.wintypes.HANDLE)]
-    OpenProcessToken.restype = ctypes.wintypes.BOOL
-
-    GetTokenInformation = _advapi32.GetTokenInformation
-    GetTokenInformation.argtypes = [ctypes.wintypes.HANDLE,
-                                     ctypes.c_int,    # TOKEN_INFORMATION_CLASS
-                                     ctypes.c_void_p,  # TokenInformation
-                                     ctypes.wintypes.DWORD,
-                                     ctypes.POINTER(ctypes.wintypes.DWORD)]
-    GetTokenInformation.restype = ctypes.wintypes.BOOL
-
     # powrprof.dll — CallNtPowerInformation(SystemExecutionState) returns the
     # kernel's aggregate EXECUTION_STATE bitmask (the OR of every active
     # SetThreadExecutionState call SYSTEM-WIDE, across every session — verified
@@ -1047,7 +1014,6 @@ if sys.platform == "win32":
         PowerSettingRegisterNotification = None
 else:
     SendMessageTimeoutW = None
-    GetForegroundWindow = None
     GetDesktopWindow = None
     GetSystemMetrics = None
     LockWorkStation = None
@@ -1060,11 +1026,7 @@ else:
     WaitForSingleObject = None
     CloseHandle = None
     GetTickCount = None
-    IsUserAnAdmin = None
-    GetWindowThreadProcessId = None
     OpenProcess = None
-    OpenProcessToken = None
-    GetTokenInformation = None
     CallNtPowerInformation = None
     PowerSettingRegisterNotification = None
     RegisterHotKey = None
@@ -1084,18 +1046,9 @@ _WAIT_FAILED = 0xFFFFFFFF
 _INFINITE = 0xFFFFFFFF
 _EVENT_MODIFY_STATE = 0x0002
 
-# Process access + token-info constants for foreground-elevation probing.
-# PROCESS_QUERY_LIMITED_INFORMATION (0x1000) is the post-Vista minimum-scope
-# access that lets a non-admin OpenProcess a higher-IL process — anything
-# stronger fails with ACCESS_DENIED across the UIPI boundary we're trying to
-# detect. TOKEN_QUERY (0x0008) is the only token access we need.
-_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-_TOKEN_QUERY = 0x0008
-_TOKEN_ELEVATION = 20  # TOKEN_INFORMATION_CLASS::TokenElevation
 # SYNCHRONIZE (0x00100000) is the minimum process-access right needed to
 # WaitForSingleObject on a process handle (used by the update child to wait
 # for the OLD build to fully terminate before swapping + acquiring the mutex).
-# _PROCESS_QUERY_LIMITED_INFORMATION above does NOT include it.
 _SYNCHRONIZE = 0x00100000
 
 
@@ -2398,125 +2351,6 @@ def _start_idle_watcher(cfg_provider, poll_secs=15):
                 log.warning("Idle watcher error: %s", e)
     t = threading.Thread(target=_watch, daemon=True, name="displayoff-idle")
     t.start()
-
-
-# ── Privilege detection (UIPI hint) ───────────────────────────────────────
-
-def _is_elevated():
-    """True if running with admin token. Used only to inform the user that the
-    hotkey may be silently dead under elevated foreground windows (UIPI)."""
-    if sys.platform != "win32" or IsUserAnAdmin is None:
-        return True
-    try:
-        return bool(IsUserAnAdmin())
-    except Exception:
-        return False
-
-
-def _foreground_is_elevated():
-    """Probe the current foreground window's process for elevation.
-
-    Returns True if the foreground window is owned by a higher-integrity
-    process than us (i.e., our global hotkey can't reach it because of
-    UIPI), False otherwise — including the "we can't tell" case (the
-    foreground process is also elevated to a peer level, the desktop, or
-    OpenProcess was denied). Treating ambiguity as False avoids logging
-    false positives every poll cycle.
-
-    Closed exclusively over win32 bindings; safe to call from any thread.
-    All handles closed via try/finally — leaking a process handle every
-    30s would dwarf the rest of the tray's footprint inside a day.
-    """
-    if (sys.platform != "win32" or
-            GetForegroundWindow is None or
-            GetWindowThreadProcessId is None or
-            OpenProcess is None or
-            OpenProcessToken is None or
-            GetTokenInformation is None):
-        return False
-    hwnd = GetForegroundWindow()
-    if not hwnd:
-        return False
-    pid = ctypes.wintypes.DWORD(0)
-    GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    if not pid.value:
-        return False
-    h_proc = OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
-    if not h_proc:
-        # ACCESS_DENIED across UIPI is itself a STRONG hint that the
-        # foreground IS more elevated than us. ERROR_ACCESS_DENIED == 5.
-        # GetLastError() must be read via ctypes.get_last_error() because
-        # kernel32 was loaded with use_last_error=True.
-        return ctypes.get_last_error() == 5
-    try:
-        h_tok = ctypes.wintypes.HANDLE(0)
-        if not OpenProcessToken(h_proc, _TOKEN_QUERY, ctypes.byref(h_tok)):
-            return False
-        try:
-            # TOKEN_ELEVATION is a single-DWORD struct (TokenIsElevated).
-            elevation = ctypes.wintypes.DWORD(0)
-            ret_len = ctypes.wintypes.DWORD(0)
-            ok = GetTokenInformation(h_tok, _TOKEN_ELEVATION,
-                                     ctypes.byref(elevation),
-                                     ctypes.sizeof(elevation),
-                                     ctypes.byref(ret_len))
-            if not ok:
-                return False
-            return bool(elevation.value)
-        finally:
-            CloseHandle(h_tok)
-    finally:
-        CloseHandle(h_proc)
-
-
-# Rate-limited per-miss log state. The watcher logs at most once per
-# _UIPI_LOG_INTERVAL_SECS when elevated foreground is detected so that
-# (a) users see a fresh nudge when they're actually in the problematic
-# state — not just one INFO buried in startup — and (b) the log doesn't
-# fill with one line every poll cycle.
-_UIPI_POLL_INTERVAL_SECS = 30.0
-_UIPI_LOG_INTERVAL_SECS = 60.0
-_uipi_last_logged = [0.0]  # mutable closure capture
-
-
-def _start_foreground_elevation_watcher():
-    """Daemon thread that polls foreground-window elevation every 30s.
-
-    When an elevated foreground is observed, logs a per-miss hint at INFO
-    rate-limited to once per 60s. Replaces the one-shot startup INFO log
-    that users routinely missed — now the message lands when they're
-    actually in the affected state and re-fires after each minute of
-    continued exposure so it isn't lost in scrolled-back logs.
-
-    No-op when WE are elevated (UIPI doesn't bite us) or when running
-    elevated on a single-user system without an unelevated peer to fall
-    back to.
-    """
-    if sys.platform != "win32" or _is_elevated():
-        return None
-
-    def _watch():
-        while True:
-            try:
-                if _foreground_is_elevated():
-                    now = time.monotonic()
-                    if now - _uipi_last_logged[0] >= _UIPI_LOG_INTERVAL_SECS:
-                        log.info(
-                            "Foreground window is elevated — global hotkey may be "
-                            "silently suppressed by UIPI until you switch focus to a "
-                            "non-elevated window. Double-clicking the tray icon still works."
-                        )
-                        _uipi_last_logged[0] = now
-            except Exception as e:
-                # The probe is best-effort; if it throws we don't want the
-                # watcher to die — that would silently disable the warning
-                # signal users rely on.
-                log.debug("UIPI watcher probe raised: %s", e)
-            time.sleep(_UIPI_POLL_INTERVAL_SECS)
-
-    t = threading.Thread(target=_watch, daemon=True, name="displayoff-uipi-watch")
-    t.start()
-    return t
 
 
 # ── Cross-instance "quit" signal (named event IPC) ────────────────────────
@@ -6694,17 +6528,6 @@ def main():
     if not _acquire_single_instance(retry_until_s=_acquire_grace_s):
         log.info("Another instance is already running — exiting.")
         return
-
-    # UIPI hint: under standard user, low-level keyboard hook can't see input
-    # to elevated windows. Inform once so users aren't mystified when the
-    # hotkey appears dead while Task Manager / an admin terminal has focus,
-    # then start a foreground-elevation watcher that logs a per-miss hint
-    # (rate-limited to once per minute) when we observe the affected state.
-    # The watcher replaces the previous single startup log — users would
-    # routinely miss the startup line and assume the hotkey was broken.
-    if not _is_elevated():
-        log.info("Running unelevated — hotkey may not fire while an elevated window has focus (UIPI).")
-        _start_foreground_elevation_watcher()
 
     if "--start-off" in sys.argv:
         log.info("Turning off displays, then starting tray...")
