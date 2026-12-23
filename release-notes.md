@@ -1,4 +1,5 @@
 ### Fixed
 
-- **Blanking works on non-English Windows.** The app read your display timeout from `powercfg` text that Windows translates, so the default blanking method failed on other languages. It now reads the values directly from Windows. ([#4](https://github.com/itsnateai/displayoff/issues/4))
+- **The hotkey works while a game is the active window.** Some games stop Windows from turning the display off while they have focus. The hotkey now moves focus to the desktop while blanking, then gives it back.
+- **Updating from inside the app finishes properly.** The new version was left running from a `displayoff.new` folder while the old one stayed in place, so the old version came back at the next launch.
 

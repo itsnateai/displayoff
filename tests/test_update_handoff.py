@@ -27,6 +27,7 @@ import inspect
 import os
 import subprocess
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -83,6 +84,25 @@ def test_wait_tolerates_garbage_pid():
     assert do._wait_for_parent_exit(None) is True
     assert do._wait_for_parent_exit(0) is True
     assert do._wait_for_parent_exit("not-a-pid") is True
+
+
+def test_install_dir_can_be_renamed_after_leaving_it():
+    """The updater starts the swap process inside the folder it must rename."""
+    before = os.getcwd()
+    with tempfile.TemporaryDirectory() as root:
+        new_dir = os.path.join(root, "displayoff.new")
+        os.mkdir(new_dir)
+        os.chdir(new_dir)
+        try:
+            try:
+                os.rename(new_dir, os.path.join(root, "displayoff"))
+                raise AssertionError("expected Windows to refuse the rename")
+            except PermissionError as e:
+                assert e.winerror == 32, e
+            do._leave_install_dir(new_dir)
+            os.rename(new_dir, os.path.join(root, "displayoff"))
+        finally:
+            os.chdir(before)
 
 
 def test_acquire_accepts_retry_kwarg_back_compat():

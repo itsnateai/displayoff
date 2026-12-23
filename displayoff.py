@@ -3241,6 +3241,19 @@ def _re_resolve_exe_path_post_swap():
     _INSTALL_DIR = os.path.dirname(new_path)
 
 
+def _leave_install_dir(install_dir):
+    """Move this process's working directory to the parent of `install_dir`.
+
+    Windows refuses to rename a folder that is any process's working directory
+    (WinError 32), and the updater starts us with ours inside `.new`. Done here
+    rather than only at the spawn, because the spawn runs in the OLD version.
+    """
+    try:
+        os.chdir(os.path.dirname(install_dir))
+    except OSError as e:
+        log.warning("Folder-swap: could not leave the install folder: %s", e)
+
+
 def _relaunch_after_swap(canonical_dir, version):
     """After a SUCCESSFUL folder swap, hand off to a fresh process and exit.
 
@@ -6401,6 +6414,7 @@ def main():
         if do_swap:
             import shutil
             old_backup = old_install_dir + _UPDATE_OLD_DIR_SUFFIX
+            _leave_install_dir(new_install_dir)
             log.info("Folder-swap: renaming %s -> %s",
                      old_install_dir, old_backup)
             # If a stale .old/ from a prior crashed dance exists, clean it
