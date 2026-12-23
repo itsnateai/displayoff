@@ -10,6 +10,7 @@
 ### Security
 
 - **Windows tools are started by their full path,** so a look-alike program in another folder can't be run by mistake.
+- **Start with Windows handles curly quotes in folder names.** They could break the shortcut or be read as part of a command.
 
 ## [1.7.31] — 2026-12-22
 

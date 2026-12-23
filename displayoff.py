@@ -26,6 +26,7 @@ import ctypes
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -1384,8 +1385,9 @@ def _ps_sq_escape(s):
     PS single-quotes are literal-preserving for everything EXCEPT the single
     quote itself, which is escaped by doubling it. Windows paths can legally
     contain `'` (e.g., `C:\\Users\\O'Brien\\...`), so without this every
-    interpolated path is a one-character injection vector waiting to happen."""
-    return s.replace("'", "''")
+    interpolated path is a one-character injection vector waiting to happen.
+    PowerShell also accepts the curly quotes U+2018-U+201B as single quotes."""
+    return re.sub("['\u2018-\u201b]", r"\g<0>\g<0>", s)
 
 
 def _ps_dq_escape(s):
