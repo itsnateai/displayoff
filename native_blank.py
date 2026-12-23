@@ -30,10 +30,10 @@ import json
 import logging
 from logging.handlers import RotatingFileHandler
 import os
-import re
 import subprocess
 import sys
 import time
+import uuid
 
 # ── Windows: hide child-process consoles ──────────────────────────────────
 # Under pythonw.exe (no parent console), every console-mode child like
@@ -92,6 +92,24 @@ if sys.platform == "win32":
     _CloseHandle = _kernel32.CloseHandle
     _CloseHandle.argtypes = [wintypes.HANDLE]
     _CloseHandle.restype = wintypes.BOOL
+
+    # Power-policy reads. These return a Win32 error code directly (0 = OK).
+    _powrprof = ctypes.WinDLL("powrprof")
+    _PowerGetActiveScheme = _powrprof.PowerGetActiveScheme
+    _PowerGetActiveScheme.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    _PowerGetActiveScheme.restype = wintypes.DWORD
+    _PowerReadACValueIndex = _powrprof.PowerReadACValueIndex
+    _PowerReadDCValueIndex = _powrprof.PowerReadDCValueIndex
+    for _fn in (_PowerReadACValueIndex, _PowerReadDCValueIndex):
+        _fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p,
+                        ctypes.c_char_p, ctypes.POINTER(wintypes.DWORD)]
+        _fn.restype = wintypes.DWORD
+    _LocalFree = _kernel32.LocalFree
+    _LocalFree.argtypes = [ctypes.c_void_p]
+    _LocalFree.restype = ctypes.c_void_p
+
+    _GUID_VIDEO_SUBGROUP = uuid.UUID("7516b95f-f776-4464-8c53-06167f40cc99").bytes_le
+    _GUID_VIDEO_POWERDOWN_TIMEOUT = uuid.UUID("3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e").bytes_le
 
     def _idle_secs():
         info = _LASTINPUTINFO()
@@ -440,7 +458,7 @@ def _run_powercfg(args, *, check=True):
     log.debug("→ %s", " ".join(cmd))
     try:
         proc = subprocess.run(
-            cmd, capture_output=True, text=True,
+            cmd, capture_output=True, text=True, errors="replace",
             timeout=_POWERCFG_TIMEOUT_SECONDS,
             creationflags=_CREATE_NO_WINDOW,
             startupinfo=_STARTUPINFO,
@@ -462,22 +480,30 @@ def _run_powercfg(args, *, check=True):
 def _read_display_timeouts():
     """Read current AC + DC display-off timeouts (seconds) from active scheme.
 
-    Returns (ac_seconds, dc_seconds, scheme_guid_str). Raises if it can't parse.
-    """
-    _, out, _ = _run_powercfg(["/getactivescheme"])
-    m = re.search(r"Power Scheme GUID:\s+([0-9a-fA-F-]+)", out)
-    if not m:
-        raise RuntimeError(f"could not parse active scheme guid from:\n{out}")
-    scheme = m.group(1)
+    Returns (ac_seconds, dc_seconds, scheme_guid_str). Raises if a read fails.
 
-    _, out, _ = _run_powercfg(["/query", "SCHEME_CURRENT", "SUB_VIDEO", "VIDEOIDLE"])
-    ac_m = re.search(r"Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)", out)
-    dc_m = re.search(r"Current DC Power Setting Index:\s*0x([0-9a-fA-F]+)", out)
-    if not (ac_m and dc_m):
-        raise RuntimeError(f"could not parse AC/DC timeouts from:\n{out}")
-    ac = int(ac_m.group(1), 16)
-    dc = int(dc_m.group(1), 16)
-    return ac, dc, scheme
+    Uses the Win32 power API, not powercfg: powercfg translates its output, so
+    parsing its labels only works on English Windows.
+    """
+    if sys.platform != "win32":
+        raise RuntimeError("reading display timeouts requires Windows")
+    scheme_ptr = ctypes.c_void_p()
+    rc = _PowerGetActiveScheme(None, ctypes.byref(scheme_ptr))
+    if rc != 0:
+        raise RuntimeError(f"PowerGetActiveScheme failed (error {rc})")
+    try:
+        values = []
+        for name, read in (("AC", _PowerReadACValueIndex), ("DC", _PowerReadDCValueIndex)):
+            value = wintypes.DWORD()
+            rc = read(None, scheme_ptr, _GUID_VIDEO_SUBGROUP,
+                      _GUID_VIDEO_POWERDOWN_TIMEOUT, ctypes.byref(value))
+            if rc != 0:
+                raise RuntimeError(f"PowerRead{name}ValueIndex failed (error {rc})")
+            values.append(value.value)
+        scheme = str(uuid.UUID(bytes_le=ctypes.string_at(scheme_ptr, 16)))
+    finally:
+        _LocalFree(scheme_ptr)
+    return values[0], values[1], scheme
 
 
 def _write_display_timeouts(ac_seconds, dc_seconds):
@@ -748,7 +774,7 @@ def main():
     _setup_logging()
 
     if args.read:
-        # --read is truly read-only (powercfg /query); no sentinel, no
+        # --read is truly read-only (Win32 power API); no sentinel, no
         # mutex needed. Run even if another process is mid-blank.
         ac, dc, scheme = _read_display_timeouts()
         log.info("scheme=%s  AC display-off=%ds (%d min)  DC display-off=%ds (%d min)",
