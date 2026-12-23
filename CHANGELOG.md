@@ -1,6 +1,6 @@
 # Changelog — Display Off
 
-## [1.7.30] — Unreleased
+## [1.7.30] — 2026-12-22
 
 Security and maintenance update: newer versions of the libraries bundled with the app.
 
