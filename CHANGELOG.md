@@ -1,5 +1,12 @@
 # Changelog — Display Off
 
+## [1.7.33] — Unreleased
+
+### Changed
+
+- **Clearer warning when something keeps the screen on.** It now points to the usual cause, a playing video such as Spotify's or one in a browser, instead of naming PowerToys Awake.
+- **The warning shows every time you press the hotkey or double-click the icon.** Before, a second press within 5 minutes did nothing and said nothing. Auto-blank still warns at most once every 5 minutes.
+
 ## [1.7.32] — 2026-12-23
 
 ### Fixed
