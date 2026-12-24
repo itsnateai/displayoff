@@ -38,7 +38,7 @@ try:
 except ImportError:
     winreg = None
 
-__version__ = "1.7.32"
+__version__ = "1.7.33"
 
 log = logging.getLogger("displayoff")
 
@@ -1818,7 +1818,8 @@ class _HotkeyThread(threading.Thread):
                     continue
                 log.info("blank-trigger: hotkey")
                 threading.Thread(target=turn_off_monitors, daemon=True,
-                                 kwargs={"release_focus": True}).start()
+                                 kwargs={"release_focus": True,
+                                         "user_triggered": True}).start()
         finally:
             UnregisterHotKey(None, 1)
 
@@ -1930,15 +1931,18 @@ def lock_workstation():
 # trade-off so autostart-blank stays fast.
 _tray_icon_ref = None
 
-# Toast rate-limit: the idle watcher retries the blank every
+# Toast rate-limit, idle watcher only: it retries the blank every
 # _IDLE_REFIRE_COOLDOWN_SECS while the user stays idle and PT Awake stays
 # on; without this gate, the user would get a tray toast every minute.
+# The hotkey and icon double-click always toast: a press that does nothing
+# and says nothing looks like a broken app. _turn_off_lock already drops
+# presses made during a blank (~5.5s), so they can't pile up.
 # State-transition logic: we ALWAYS toast on a fresh blocked→not-blocked-
 # →blocked transition (so disabling PT Awake and re-enabling it re-warns
 # immediately), and we suppress back-to-back blocked detections within
-# _WARN_COOLDOWN_SECS (so idle-watcher refires + rapid-fire hotkey presses
-# don't spam). The blank attempt itself still fires every call — the
-# rate-limit only gates the notification, not the action.
+# _WARN_COOLDOWN_SECS (so idle-watcher refires don't spam). The blank
+# attempt itself still fires every call — the rate-limit only gates the
+# notification, not the action.
 #
 # Accepted UX trade-off: a user with idle-blank set AND PT Awake
 # intentionally on (e.g. watching a long video) gets one toast every 5
@@ -1948,6 +1952,10 @@ _tray_icon_ref = None
 # silent failure for the "forgot PT Awake was on" case, which is the
 # bug-fix this whole rate-limit exists to surface.
 _WARN_COOLDOWN_SECS = 300.0
+# Leads with video because that is the usual cause and the least obvious one
+# (e.g. Spotify's Now Playing video). We can't name the app: that needs admin.
+_BLOCKED_TOAST = ("Something is keeping the screen on, usually a playing video "
+                  "(Spotify, a browser). Pause or close it, then try again.")
 _last_warn_ts = 0.0
 _last_warn_was_blocked = False
 _warn_lock = threading.Lock()  # protects _last_warn_ts / _last_warn_was_blocked RMW
@@ -1963,8 +1971,7 @@ def _check_display_blocked():
     cleanly. PowerToys Awake's "Keep screen on" toggle, video players in
     fullscreen, and presentation apps all do this.
 
-    reason: short user-facing string naming the most common culprit on hit.
-    Empty string when not blocked.
+    reason: short string for the log. Empty when not blocked.
 
     Fails quiet: any binding/syscall failure returns (False, "") so a broken
     powrprof.dll never prevents a blank from firing. This is a UX hint, not
@@ -1995,11 +2002,12 @@ def _check_display_blocked():
         log.debug("CallNtPowerInformation returned NTSTATUS 0x%08x", status & 0xFFFFFFFF)
         return False, ""
     if state.value & _ES_DISPLAY_REQUIRED:
-        return True, "an app is keeping the display awake (e.g. PowerToys Awake)"
+        return True, "an app is keeping the display awake (e.g. a playing video)"
     return False, ""
 
 
-def turn_off_monitors(lock_first=None, force_path=None, release_focus=False):
+def turn_off_monitors(lock_first=None, force_path=None, release_focus=False,
+                      user_triggered=False):
     """Blank all displays without putting the PC to sleep.
 
     Dispatches to one of two underlying mechanisms based on
@@ -2026,6 +2034,8 @@ def turn_off_monitors(lock_first=None, force_path=None, release_focus=False):
                 invocations without mutating displayoff_config.json.
     release_focus: move focus off the active window while blanking (native path
                 only). See _focus_released.
+    user_triggered: the user just asked for this blank (hotkey, icon), so a
+                blocked-blank warning is always shown, never rate-limited.
     """
     if sys.platform != "win32":
         log.warning("Not on Windows — monitor power control unavailable.")
@@ -2049,7 +2059,7 @@ def turn_off_monitors(lock_first=None, force_path=None, release_focus=False):
             lock_first = bool(cfg.get("lock_on_off", False))
 
         # v1.7.21: surface display-blocking wake-locks BEFORE the blank attempt
-        # so the user gets a tray toast naming the likely culprit instead of
+        # so the user gets a tray toast with the likely cause instead of
         # "I pressed Ctrl+Alt+F12 and nothing happened". Still attempt the
         # blank afterward — the check is advisory, not a suppression gate (the
         # legacy SC_MONITORPOWER path actually bypasses ES_DISPLAY_REQUIRED on
@@ -2068,8 +2078,8 @@ def turn_off_monitors(lock_first=None, force_path=None, release_focus=False):
                 # stays complete regardless of toast-rate-limit decisions.
                 if blocked:
                     log.info("Blank may be suppressed: %s", reason)
-                # State-transition rate limit: toast immediately on
-                # not-blocked → blocked, suppress back-to-back blocked
+                # Always toast for the user's own press. Otherwise toast on
+                # not-blocked → blocked and suppress back-to-back blocked
                 # within _WARN_COOLDOWN_SECS. Reset state on any
                 # not-blocked read so the next blocked detection toasts.
                 global _last_warn_ts, _last_warn_was_blocked
@@ -2082,8 +2092,8 @@ def turn_off_monitors(lock_first=None, force_path=None, release_focus=False):
                 with _warn_lock:
                     if not blocked:
                         _last_warn_was_blocked = False
-                    elif not _last_warn_was_blocked:
-                        # Fresh transition into blocked state — always toast.
+                    elif user_triggered or not _last_warn_was_blocked:
+                        # User's press, or a fresh transition into blocked.
                         _last_warn_ts = now
                         _last_warn_was_blocked = True
                         show_toast = True
@@ -2096,11 +2106,7 @@ def turn_off_monitors(lock_first=None, force_path=None, release_focus=False):
                         suppress_elapsed = now - _last_warn_ts
                 if show_toast:
                     try:
-                        _tray_icon_ref.notify(
-                            f"Blank may be blocked — {reason}. "
-                            f"Disable it and try again.",
-                            "Display Off",
-                        )
+                        _tray_icon_ref.notify(_BLOCKED_TOAST, "Display Off")
                     except Exception as e:
                         log.debug("icon.notify for blocked-blank warning failed: %s", e)
                 elif blocked:
@@ -5672,6 +5678,7 @@ def run_tray():
         log.info("blank-trigger: %s — spawning turn_off_monitors thread", reason)
         try:
             t = threading.Thread(target=turn_off_monitors, daemon=True,
+                                 kwargs={"user_triggered": True},
                                  name=f"displayoff-blank-{reason}")
             t.start()
         except Exception as e:

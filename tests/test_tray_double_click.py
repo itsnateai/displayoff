@@ -38,7 +38,7 @@ def _blanks_after(drive):
     cfg = dict(do.load_config(), _frozen_promoted_pinged=True)
     with mock.patch.multiple(
         do,
-        turn_off_monitors=lambda *a, **k: fired.append(1),
+        turn_off_monitors=lambda *a, **k: fired.append(k),
         load_config=lambda: dict(cfg),
         save_config=noop,
         start_hotkey_listener=noop,
@@ -50,6 +50,8 @@ def _blanks_after(drive):
             mock.patch.object(pystray.Icon, "notify", noop), \
             mock.patch.object(pystray.Icon, "run", _run):
         do.run_tray()
+    # A click is the user asking, so a blocked blank must always warn.
+    assert all(k == {"user_triggered": True} for k in fired), fired
     return len(fired)
 
 
