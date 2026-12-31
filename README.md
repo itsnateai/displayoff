@@ -8,6 +8,8 @@
 
 Tiny system tray utility that turns off all monitors without putting the PC to sleep.
 
+**Try it in your browser:** [itsnateai.github.io](https://itsnateai.github.io/#displayoff)
+
 **Double-click** the tray icon or press **Ctrl+Alt+F12** to blank all displays. Move the mouse or press any key to wake.
 
 ## Screenshots
