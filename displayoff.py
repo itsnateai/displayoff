@@ -38,7 +38,7 @@ try:
 except ImportError:
     winreg = None
 
-__version__ = "1.7.33"
+__version__ = "1.7.34"
 
 log = logging.getLogger("displayoff")
 
@@ -5095,6 +5095,12 @@ def _build_about_body(parent, cfg, autostart_value):
                     bg=_THEME_BG, fg="#4ec9ff", cursor="hand2")
     link.pack(padx=px(20), pady=(0, px(10)))
     link.bind("<Button-1>", lambda _: _open_url(_GITHUB_REPO_URL))
+
+    coffee = tk.Label(parent, text="Buy me a coffee",
+                      font=("Segoe UI", 9, "underline"),
+                      bg=_THEME_BG, fg="#4ec9ff", cursor="hand2")
+    coffee.pack(padx=px(20), pady=(0, px(10)))
+    coffee.bind("<Button-1>", lambda _: _open_url("https://buymeacoffee.com/itsnateai"))
 
     btn_frame = tk.Frame(parent, bg=_THEME_BG)
     btn_frame.pack(pady=(0, px(15)))

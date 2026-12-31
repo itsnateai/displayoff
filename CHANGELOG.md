@@ -1,5 +1,10 @@
 # Changelog — Display Off
 
+## [1.7.34] — 2026-12-31
+
+### Fixed
+- **Buy Me a Coffee link was bad 🙃** Updated, and added a link to the About page. Fuel for Claude is appreciated <3 ~
+
 ## [1.7.33] — 2026-12-24
 
 ### Changed
