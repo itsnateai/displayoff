@@ -89,7 +89,7 @@ log = logging.getLogger("displayoff")
 #     v1.7.17 fixes a latent bug present since v1.7.13's freeze pass: the
 #     comment block previously claimed "sys.executable is the on-disk .exe"
 #     (matching PyInstaller's behavior). Empirically false on Nuitka 4.1.1
-#     — displayoff.log captured `'C:\Users\nate\AppData\Local\Temp\onefile_
+#     — displayoff.log captured `'C:\Users\<user>\AppData\Local\Temp\onefile_
 #     42604_561348_DreZIYVFd8M\python.exe'` as `sys.executable`'s value.
 #     `_resolve_on_disk_exe_path()` below is the corrected resolver.
 #

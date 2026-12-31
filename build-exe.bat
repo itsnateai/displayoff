@@ -31,7 +31,7 @@ REM all bundled DLLs to %TEMP%\onefile_<pid>_<rand>\ on every launch. That
 REM extraction pattern matches Microsoft Defender's Trojan:Win32/Bearfoos.A!ml
 REM heuristic 1:1 — small unsigned PyInstaller/Nuitka onefile binaries with
 REM pynput keyboard hooks + ctypes Win32 calls + powercfg subprocess spawning
-REM trip the ML model reliably. Verified false-positive on Nate's machine
+REM trip the ML model reliably. Verified false-positive on a dev machine
 REM 2026-05-27 — Defender quarantined the extracted displayoff.dll from
 REM Temp\onefile_17168_583395_yKV8JgBRtaU\ within seconds of an auto-blank
 REM firing. Switching to --standalone eliminates the Temp extraction entirely:

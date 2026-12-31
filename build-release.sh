@@ -40,7 +40,7 @@ rm -f build/displayoff-v*.zip build/SHA256SUMS.txt
 # a pattern that matches Microsoft Defender's Trojan:Win32/Bearfoos.A!ml
 # heuristic 1:1 — small unsigned Nuitka onefile binaries with pynput
 # keyboard hooks + ctypes Win32 calls + powercfg subprocess spawning trip
-# the ML model reliably. Verified false-positive on Nate's machine
+# the ML model reliably. Verified false-positive on a dev machine
 # 2026-05-27 — Defender quarantined the extracted displayoff.dll from
 # Temp\onefile_*\ within seconds of an auto-blank firing. Switching to
 # --standalone eliminates the Temp extraction entirely.
