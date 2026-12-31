@@ -113,6 +113,19 @@ def test_acquire_accepts_retry_kwarg_back_compat():
     assert sig.parameters["retry_until_s"].default == 0.0
 
 
+
+def test_updater_ignores_the_fixed_name_zip():
+    """Releases also carry `displayoff.zip` for website links. The updater must
+    keep using the versioned zip, whatever order the assets arrive in."""
+    versioned, fixed = "displayoff-v9.9.9.zip", "displayoff.zip"
+    manifest = f"{'a' * 64} *{versioned}\n{'b' * 64} *{fixed}\n"
+    for order in ((versioned, fixed), (fixed, versioned)):
+        name, _url = do._find_release_zip_asset({n: "https://x/" + n for n in order})
+        assert name == versioned, name
+    assert do._parse_sha256_manifest(manifest, versioned) == "a" * 64
+    assert do._parse_sha256_manifest(manifest, fixed) == "b" * 64
+
+
 if __name__ == "__main__":
     # Allow `python tests/test_update_handoff.py` without pytest.
     failures = 0

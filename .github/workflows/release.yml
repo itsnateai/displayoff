@@ -161,6 +161,7 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             build/displayoff-v*.zip
+            build/displayoff.zip
             build/SHA256SUMS.txt
 
       - name: Post-upload CDN redirect-host smoke test
@@ -258,3 +259,20 @@ jobs:
             echo "::error::Add the new host to _download_url_allowed() before users update."
             exit 1
           fi
+
+      - name: Check the fixed-name copy
+        # The website links to releases/latest/download/displayoff.zip, so a
+        # release without this file would break its Download button.
+        shell: bash
+        env:
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          URL="https://github.com/itsnateai/displayoff/releases/download/${TAG}/displayoff.zip"
+          for WAIT in 0 15 30; do
+            sleep "$WAIT"
+            HTTP_CODE="$(curl -sIL --max-time 30 -o /dev/null -w '%{http_code}' "$URL" || true)"
+            if [ "$HTTP_CODE" = "200" ]; then echo "OK: $URL"; exit 0; fi
+          done
+          echo "::error::displayoff.zip is missing from release ${TAG} (http=$HTTP_CODE)"
+          exit 1

@@ -12,12 +12,16 @@
 #                                      Pillow + pystray + pynput, all
 #                                      laid out for in-place execution)
 #   build/displayoff-vX.Y.Z.zip        zip of that directory, uploaded as
-#                                      the release asset users download
-#   build/SHA256SUMS.txt               one-line manifest, sha256sum -b format,
-#                                      hashing the zip
+#                                      the release asset the updater downloads
+#   build/displayoff.zip               the same file under a name that never
+#                                      changes, so a website can link to
+#                                      releases/latest/download/displayoff.zip
+#   build/SHA256SUMS.txt               manifest, sha256sum -b format, one line
+#                                      for each zip name
 #
-# Both `displayoff-vX.Y.Z.zip` and `SHA256SUMS.txt` MUST be uploaded as
-# release assets. The folder-swap updater inside displayoff.exe looks up
+# All three files MUST be uploaded as release assets. The updater prefers
+# the name that starts with `displayoff-`, so keep the versioned zip.
+# The folder-swap updater inside displayoff.exe looks up
 # the zip URL from the release's assets list at runtime (it matches by
 # `.zip` suffix in the assets dict and parses the SHA256 from the manifest
 # by zip filename) — to change the naming convention here, also update
@@ -33,7 +37,7 @@ echo "Building v${VERSION}..."
 # Wipe previous artifacts so a silent build failure produces no new bundle
 # at all rather than ship a half-stale mix.
 rm -rf build/displayoff build/displayoff.dist
-rm -f build/displayoff-v*.zip build/SHA256SUMS.txt
+rm -f build/displayoff-v*.zip build/displayoff.zip build/SHA256SUMS.txt
 
 # v1.7.22: switched from --onefile to --standalone. The --onefile mode
 # extracts bundled DLLs to %TEMP%\onefile_<pid>_<rand>\ on every launch,
@@ -93,13 +97,14 @@ if [[ ! -f "build/${ZIP_NAME}" ]]; then
     echo "ERROR: build/${ZIP_NAME} not produced." >&2
     exit 1
 fi
+cp "build/${ZIP_NAME}" build/displayoff.zip
 
 # Generate SHA256SUMS.txt hashing the zip (the release artifact). Format
 # matches GNU coreutils `sha256sum -b`: `<64_hex>  *<filename>`. The
 # folder-swap updater's manifest parser accepts both binary-mode `*` prefix
 # and text-mode no-prefix variants.
 SHA=$(sha256sum -b "build/${ZIP_NAME}" | cut -d' ' -f1)
-printf '%s *%s\n' "${SHA}" "${ZIP_NAME}" > build/SHA256SUMS.txt
+printf '%s *%s\n' "${SHA}" "${ZIP_NAME}" "${SHA}" displayoff.zip > build/SHA256SUMS.txt
 
 echo
 echo "=== BUILD OK ==="

@@ -26,7 +26,7 @@ Two install options — pick whichever fits.
 
 ### Option A: Zipped folder bundle (no Python required, recommended)
 
-Download `displayoff-vX.Y.Z.zip` from the [latest release](https://github.com/itsnateai/displayoff/releases/latest) and extract it anywhere you keep your portable tools (e.g. `C:\Users\<you>\Tools\`). The zip contains a `displayoff\` folder with `displayoff.exe` and ~150 runtime files — keep the folder together. Double-click `displayoff\displayoff.exe` to launch; the tray icon appears.
+Download [`displayoff.zip`](https://github.com/itsnateai/displayoff/releases/latest/download/displayoff.zip) (always the [latest release](https://github.com/itsnateai/displayoff/releases/latest)) and extract it anywhere you keep your portable tools (e.g. `C:\Users\<you>\Tools\`). The zip contains a `displayoff\` folder with `displayoff.exe` and ~150 runtime files — keep the folder together. Double-click `displayoff\displayoff.exe` to launch; the tray icon appears.
 
 Built-in self-updater: tray → right-click → **Settings → Updates → Install now**. Downloads the new release zip, verifies its SHA256 against the published `SHA256SUMS.txt` manifest, hot-swaps the install folder, and relaunches. No installer, no admin. (See "Why a folder, not a single .exe?" below.)
 
