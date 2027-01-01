@@ -1,6 +1,6 @@
 # Changelog — Display Off
 
-## [1.7.35] — Unreleased
+## [1.7.35] — 2027-01-01
 
 ### Added
 - **The download now includes the licences of the open-source parts it uses**, in a `licenses` folder. The app itself works the same.
