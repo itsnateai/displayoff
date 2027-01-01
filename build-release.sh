@@ -89,6 +89,10 @@ if [[ ! -f build/displayoff/displayoff.exe ]]; then
     exit 1
 fi
 
+# The licences of everything in the bundle have to travel with it.
+cp LICENSE build/displayoff/LICENSE.txt
+cp -r licenses build/displayoff/licenses
+
 # Package the standalone bundle as a zip for release upload.
 ZIP_NAME="displayoff-v${VERSION}.zip"
 ( cd build && python -m zipfile -c "${ZIP_NAME}" displayoff/ )

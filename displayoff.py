@@ -38,7 +38,7 @@ try:
 except ImportError:
     winreg = None
 
-__version__ = "1.7.34"
+__version__ = "1.7.35"
 
 log = logging.getLogger("displayoff")
 

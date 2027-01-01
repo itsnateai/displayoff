@@ -182,6 +182,8 @@ Both use `RotatingFileHandler` (1 MB cap, 3 backup files) — each tops out at ~
 | [Pillow](https://pypi.org/project/Pillow/) | 13.0.0 | MIT-CMU | Icon image handling |
 | [pynput](https://pypi.org/project/pynput/) | 1.8.2 | LGPL-3.0 | Recording a new hotkey in Settings |
 
+The download has the licence texts for these, and for Python, in its `licenses` folder.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
