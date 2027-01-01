@@ -1,10 +1,7 @@
 ### Fixed
 
-- **The hotkey works while a game is the active window.** Some games stop Windows from turning the display off while they have focus. The hotkey now moves focus to the desktop while blanking, then gives it back.
-- **Updating from inside the app finishes properly.** The new version was left running from a `displayoff.new` folder while the old one stayed in place, so the old version came back at the next launch.
+- **The little progress window during an in-app update now shows up.** It was silently failing to open (a padding value Tk wouldn't accept), so the update ran with no visible "Updating…" window. The update itself always worked — now you can see it happening.
 
-### Security
+### Changed
 
-- **Windows tools are started by their full path,** so a look-alike program in another folder can't be run by mistake.
-- **Start with Windows handles curly quotes in folder names.** They could break the shortcut or be read as part of a command.
-
+- **Calmer log message during the folder swap.** One step of the self-update used to log a scary "likely a junction/symlink loop — inspect the layout" warning on a completely normal update. It now explains plainly that the just-swapped folder is skipped on purpose and cleaned up on the next launch.

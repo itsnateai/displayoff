@@ -38,7 +38,7 @@ try:
 except ImportError:
     winreg = None
 
-__version__ = "1.7.35"
+__version__ = "1.7.36"
 
 log = logging.getLogger("displayoff")
 
@@ -3656,11 +3656,14 @@ def _recover_from_failed_update():
                 )
                 continue
             if artifact_real == current_real:
-                log.warning(
-                    "Skipping update-artifact cleanup of %r: realpath "
-                    "matches current install dir. Likely a "
-                    "junction/symlink loop — user should manually "
-                    "inspect the layout.",
+                log.info(
+                    "Skipping update-artifact cleanup of %r: it resolves to "
+                    "the current install dir, so removing it would delete the "
+                    "running program. Expected for the just-swapped folder "
+                    "during an update — it is cleaned on a later launch once "
+                    "the process no longer runs from it. (If the same leftover "
+                    "survives several restarts, the install dir may be a "
+                    "junction/symlink worth inspecting.)",
                     path,
                 )
                 continue
@@ -4131,13 +4134,18 @@ def _make_update_progress_window(parent, latest):
         # window self-destructs with the process at the os._exit relaunch.
         win.protocol("WM_DELETE_WINDOW", lambda: None)
 
+        # NB: a (top, bottom) 2-tuple pady is legal on pack()/grid(), NOT on a
+        # widget's own -pady option (that wants a single screen distance). Tk
+        # stringifies the tuple to "15 4" and raises "expected screen distance"
+        # — which aborted the whole window build pre-v1.7.36. Keep asymmetric
+        # vertical padding on the geometry manager; the widget -pady stays 0.
         tk.Label(
             win, text=f"Updating Display Off to v{latest}",
             justify="left", font=("Segoe UI", 10, "bold"),
             bg=_THEME_BG, fg=_THEME_FG, anchor="w",
-            padx=_dpi_scale(win, 20),
-            pady=(_dpi_scale(win, 15), _dpi_scale(win, 4)),
-        ).pack(anchor="w", fill="x")
+            padx=_dpi_scale(win, 20), pady=0,
+        ).pack(anchor="w", fill="x",
+               pady=(_dpi_scale(win, 15), _dpi_scale(win, 4)))
 
         phase = tk.Label(
             win, text="Starting…", justify="left", font=("Segoe UI", 9),
@@ -4163,8 +4171,8 @@ def _make_update_progress_window(parent, latest):
             win, text="The app will restart automatically when done.",
             justify="left", font=("Segoe UI", 8), bg=_THEME_BG,
             fg=_THEME_FG_HINT, anchor="w", padx=_dpi_scale(win, 20),
-            pady=(0, _dpi_scale(win, 14)),
-        ).pack(anchor="w", fill="x")
+            pady=0,
+        ).pack(anchor="w", fill="x", pady=(0, _dpi_scale(win, 14)))
 
         bar.start(12)  # ~12ms/step indeterminate sweep
 
@@ -6294,8 +6302,30 @@ def main():
                            "DPI diagnostic — sample dialog text.\n"
                            "A second line to exercise wrapping and the button row.",
                            ("OK", "Cancel"))         # wait_window blocks until closed
+        elif which == "progress":
+            # Show the in-app update progress window standalone, so its render can
+            # be eyeballed/screenshotted WITHOUT a live GitHub release to pull.
+            # Like `themed`, it is a Toplevel of a parent, so keep a small visible
+            # host root. Its WM_DELETE is a no-op by design (the real swap is
+            # destructive), so there is no X to close it — auto-dismiss after a few
+            # seconds, and bind Escape on the host for an early out.
+            _diag_root = tk.Tk()
+            _diag_root.report_callback_exception = _diag_tk_exc
+            _apply_tk_scaling(_diag_root)
+            _diag_root.title("DPI diag (update progress)")
+            _diag_root.configure(bg=_THEME_BG)
+            _diag_root.geometry("220x90+200+200")
+            _prog = _make_update_progress_window(_diag_root, __version__)
+            _prog["set"](f"Downloading v{__version__}…")
+            def _diag_progress_done():
+                _prog["close"]()
+                _diag_root.destroy()
+            _diag_root.bind("<Escape>", lambda _e: _diag_progress_done())
+            _diag_root.after(8000, _diag_progress_done)
+            _diag_root.mainloop()
         else:
-            print(f"--diag-dpi-show: unknown surface {which!r}; use settings|about|themed")
+            print(f"--diag-dpi-show: unknown surface {which!r}; "
+                  "use settings|about|themed|progress")
             sys.exit(2)
         sys.exit(0)
 
